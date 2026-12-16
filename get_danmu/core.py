@@ -2,6 +2,7 @@ import re
 import os
 import time
 from pathlib import Path
+from xml.sax.saxutils import escape as _xml_escape
 from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, TimeRemainingColumn
 from rich.console import Console
 from get_danmu.utils.sqlite_orm import SQLiteORM
@@ -16,6 +17,15 @@ except ImportError:
     has_percentage_column = False
 
 console = Console()
+
+
+def _sanitize_xml_text(text):
+    """剔除 XML 1.0 不允许的控制字符，避免生成非法 xml"""
+    if not text:
+        return ""
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+
+
 # Web服务类
 class DanmuWebServer:
     def __init__(self, port:int=80, db_path=""):
@@ -51,7 +61,7 @@ class DanmuWebServer:
             )
 
 class DanmuGetter:
-    def __init__(self, url, proxy=None, cookie_path=None,resettime=False,db_path:str='',save_to_db:bool=False):
+    def __init__(self, url, proxy=None, cookie_path=None,resettime=False,db_path:str='',save_to_db:bool=False, vid_hint=None, duration_hint=None):
         """
         初始化弹幕获取器
         
@@ -95,6 +105,8 @@ class DanmuGetter:
         # 输出配置
         self.data_type = "csv"  # 默认csv格式
         self.save_path = os.getcwd()
+        # 指定输出文件名（不含扩展名），为空时使用平台返回的标题
+        self.output_filename = None
         
         # 确保保存目录存在
         Path(self.save_path).mkdir(parents=True, exist_ok=True)
@@ -105,7 +117,7 @@ class DanmuGetter:
         # 选择api
         if 'v.qq.com' in self.url:
             from get_danmu.api.danmu_tx import TencentFetcher
-            self.fetcher = TencentFetcher(url=self.url,proxy=proxies)
+            self.fetcher = TencentFetcher(url=self.url,proxy=proxies,vid=vid_hint,duration_sec=duration_hint)
             self.api='腾讯视频'
         elif 'bilibili.com' in self.url:
             if not self.cookies:
@@ -121,8 +133,7 @@ class DanmuGetter:
             self.api='爱奇艺'
         elif 'youku.com' in self.url:
             if not self.cookies:
-                console.print("[red]错误:获取优酷时必须指定有效的Cookie路径[/red]")
-                return
+                raise ValueError("获取优酷弹幕必须指定有效的Cookie，请使用 --cookie 指定cookie文件")
             from get_danmu.api.danmu_youku import YoukuFetcher
             self.fetcher = YoukuFetcher(url=self.url,proxy=proxies,cookie=self.cookies)
             self.api='优酷'
@@ -130,6 +141,8 @@ class DanmuGetter:
             from get_danmu.api.danmu_mgtv import MgtvFetcher
             self.fetcher = MgtvFetcher(url=self.url,proxy=proxies)
             self.api='芒果TV'
+        else:
+            raise ValueError(f"暂不支持的视频地址: {self.url}")
             
 
     def _load_cookies(self, cookie_path):
@@ -202,6 +215,11 @@ class DanmuGetter:
         else:
             console.print(f"[yellow]警告: 无效的数据类型，使用默认值 'csv'[/yellow]")
             self.data_type = "csv"
+
+    def set_output_filename(self, filename):
+        """指定输出文件名（不含扩展名），用于让弹幕文件与视频文件名保持一致"""
+        if isinstance(filename, str) and filename.strip():
+            self.output_filename = filename.strip()
 
     def set_save_path(self, save_path):
         """设置保存路径，确保是字符串且目录存在"""
@@ -316,7 +334,6 @@ class DanmuGetter:
             f.write('<?xml version="1.0" encoding="UTF-8"?>\n')
             f.write('<i><chatserver>chat.bilibili.com</chatserver><chatid>10000</chatid><mission>0</mission><maxlimit>8000</maxlimit><source>e-r</source>')
             for item in danmu_data:
-                f.write('<d p="')
                 if self.resettime and self.start_second:
                     time_offset=item["time_offset"]/1000-self.start_second
                     if time_offset<=0:
@@ -324,9 +341,12 @@ class DanmuGetter:
                 else:
                     time_offset=item["time_offset"]/1000
 
-                f.write(f'''{time_offset:.3f},{item["mode"]},{item["font_size"]},{item["color"]},
-                {item.get("timestamp", int(time.time()))},0,0,0">{item['content']}''')
-
+                timestamp = item.get("timestamp", int(time.time()))
+                content = _sanitize_xml_text(str(item.get("content", "")))
+                f.write('<d p="')
+                f.write(f'{time_offset:.3f},{item["mode"]},{item["font_size"]},{item["color"]},{timestamp},0,0,0')
+                f.write('">')
+                f.write(_xml_escape(content))
                 f.write('</d>')
 
             f.write('</i>')
@@ -372,7 +392,8 @@ class DanmuGetter:
                 progress.update(task, description="[green]弹幕获取完成", completed=progress.tasks[task].total)
             
             # # 生成保存路径并保存文件（与之前相同）
-            filename = f"{title}.{self.data_type}"
+            base_name = self.output_filename or title
+            filename = f"{base_name}.{self.data_type}"
             save_path = os.path.join(self.save_path, filename)
             self.save_path=save_path
             console.print(f"[green]成功获取 {len(danmu_data)} 条弹幕[/green]")

@@ -1,0 +1,22 @@
+services:
+  get-danmu:
+    build: .
+    image: get-danmu-watch:latest
+    container_name: get-danmu-watch
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      # 夸克网盘 Cookie（浏览器开发者工具里复制整串）
+      QUARK_COOKIE: "${QUARK_COOKIE}"
+      # 要监听的夸克目录，限定在 /watching 及其子目录
+      QUARK_DIR: "${QUARK_DIR:-/watching}"
+      # 扫描间隔（秒）
+      WATCH_INTERVAL: "${WATCH_INTERVAL:-300}"
+      # 限定平台，例如 tencent,iqiyi,mgtv
+      PLATFORMS: "${PLATFORMS:-tencent,iqiyi,youku,mgtv}"
+      # 可选：平台 Cookie 文件放在宿主机 /app/cookies/youku.txt 时挂载进来
+      HTTPS_PROXY: "${HTTPS_PROXY:-}"
+    volumes:
+      - ./data:/root/.get_danmu
+      - ./cookies:/app/cookies:ro
+    command: ["--watch"]

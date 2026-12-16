@@ -1,4 +1,5 @@
 import argparse
+import logging
 import os
 from pathlib import Path
 from rich.console import Console
@@ -52,6 +53,16 @@ def show_help(parser):
     table.add_row("--db 路径", "设置SQLite数据库文件路径（会保存到配置）")
     table.add_row("-S", "启用弹幕数据双保存：文件+SQLite数据库(CSV格式)")
     table.add_row("--data", "进入数据库管理")
+
+    # 夸克监听相关
+    table.add_row("--quark-cookie [cookie]", "设置夸克网盘 Cookie（不带参数则清除）")
+    table.add_row("--quark-dir 路径", "设置要监听的夸克目录")
+    table.add_row("--watch", "常驻监听模式：定时扫描并对新增视频生成弹幕 xml")
+    table.add_row("--scan-once", "只扫描一次夸克目录并处理增量")
+    table.add_row("--interval 秒", "监听间隔，默认 300")
+    table.add_row("--min-age 秒", "文件修改距今多久才处理，默认 120（防止上传未完成）")
+    table.add_row("--platforms", "限定平台，逗号分隔：tencent,iqiyi,youku,mgtv")
+    table.add_row("--dry-run", "只匹配不下载不上传，用于验证匹配效果")
     
     console.print(table)
     
@@ -110,6 +121,95 @@ def parse_time(time_str):
         return minutes * 60 + seconds
     except ValueError as e:
         raise ValueError(f"时间格式错误: {time_str}，{str(e)}")
+
+def _setup_logging(log_dir):
+    """配置日志：控制台 + 文件"""
+    os.makedirs(log_dir, exist_ok=True)
+    log_file = os.path.join(log_dir, "watch.log")
+    logger = logging.getLogger("get_danmu")
+    if logger.handlers:
+        return
+    logger.setLevel(logging.INFO)
+    formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%d %H:%M:%S")
+    console_handler = logging.StreamHandler()
+    console_handler.setFormatter(formatter)
+    logger.addHandler(console_handler)
+    file_handler = logging.FileHandler(log_file, encoding="utf-8")
+    file_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+
+
+def run_watch_mode(args, config_manager):
+    """夸克网盘监听模式入口"""
+    from .platforms import build_platforms
+    from .pipeline import DanmuPipeline, watch_forever
+    from .quark import QuarkClient, QuarkError, QuarkScanner, ScanStore
+
+    cookie = config_manager.get_quark_cookie()
+    if not cookie:
+        console.print(Panel("请先配置夸克 Cookie：get-danmu --quark-cookie \"<浏览器复制的Cookie>\"", border_style="red"))
+        return
+
+    quark_dir = args.quark_dir or config_manager.get_quark_dir() or "/watching"
+    # 安全边界：只允许操作 /watching 及其子目录，其余目录一律不动
+    norm_dir = "/" + "/".join(p for p in quark_dir.replace("\\", "/").split("/") if p.strip())
+    if norm_dir != "/watching" and not norm_dir.startswith("/watching/"):
+        console.print(Panel("安全限制：只允许操作 /watching 及其子目录，收到: %s" % quark_dir, border_style="red"))
+        return
+    quark_dir = norm_dir
+
+    platform_cookie = ""
+    if args.cookie and os.path.exists(args.cookie):
+        with open(args.cookie, "r", encoding="utf-8") as handle:
+            platform_cookie = handle.read().strip()
+
+    state_dir = config_manager.get_state_dir()
+    _setup_logging(state_dir)
+
+    proxy = config_manager.get_proxy()
+    platform_names = None
+    if args.platforms:
+        platform_names = [name.strip() for name in args.platforms.split(",") if name.strip()]
+
+    try:
+        client = QuarkClient(cookie, proxy=proxy, watching_fid=config_manager.get_watching_fid())
+        store = ScanStore(os.path.join(state_dir, "quark_scan.db"))
+        scanner = QuarkScanner(
+            client, store, root_path=quark_dir,
+            min_age_seconds=args.min_age if args.min_age is not None else 120,
+        )
+        platforms = build_platforms(
+            names=platform_names or config_manager.get_platforms(),
+            proxy=proxy, cookie=platform_cookie,
+        )
+    except QuarkError as exc:
+        console.print(Panel(f"夸克初始化失败: {exc}", border_style="red"))
+        return
+
+    pipeline = DanmuPipeline(
+        scanner=scanner, client=client, store=store, platforms=platforms,
+        cookie_path=args.cookie, dry_run=bool(args.dry_run),
+    )
+
+    console.print(Panel(
+        "监听目录: %s\n平台: %s\n间隔: %s\n状态库: %s" % (
+            quark_dir,
+            ", ".join(platform.display for platform in platforms),
+            "%d 秒" % (args.interval or config_manager.get_watch_interval()) if args.watch else "单次",
+            os.path.join(state_dir, "quark_scan.db"),
+        ),
+        title="夸克弹幕流水线", border_style="blue",
+    ))
+
+    if args.watch:
+        watch_forever(pipeline, interval=args.interval or config_manager.get_watch_interval())
+    else:
+        stats = pipeline.run_once()
+        console.print(Panel(
+            "新增 %(new)d，成功 %(done)d，跳过 %(skipped)d，失败 %(failed)d" % stats,
+            title="单次扫描完成", border_style="green",
+        ))
+
 
 def show_config_summary(args, proxy, url, db_path):
     """显示当前配置摘要"""
@@ -250,6 +350,47 @@ def main():
         action='store_true',
         help='启用弹幕数据双保存：文件+SQLite数据库'
     )
+
+    # 夸克网盘监听相关参数
+    parser.add_argument(
+        '--quark-cookie',
+        nargs='?',
+        const='__clear__',
+        help='设置夸克网盘Cookie，不带参数则清除'
+    )
+    parser.add_argument(
+        '--quark-dir',
+        help='夸克网盘中要监听的目录（如 /我的影视/综艺/某综艺）'
+    )
+    parser.add_argument(
+        '--watch',
+        action='store_true',
+        help='常驻监听模式：定时扫描夸克目录并自动生成弹幕'
+    )
+    parser.add_argument(
+        '--scan-once',
+        action='store_true',
+        help='只扫描一次夸克目录并处理增量'
+    )
+    parser.add_argument(
+        '--interval',
+        type=int,
+        help='监听间隔秒数，默认300'
+    )
+    parser.add_argument(
+        '--min-age',
+        type=int,
+        help='文件最后修改距今多少秒才处理（防止上传未完成），默认120'
+    )
+    parser.add_argument(
+        '--platforms',
+        help='限定平台，逗号分隔：tencent,iqiyi,youku,mgtv'
+    )
+    parser.add_argument(
+        '--dry-run',
+        action='store_true',
+        help='只匹配不下载不上传，用于验证匹配效果'
+    )
     
     # 解析参数
     try:
@@ -336,6 +477,33 @@ def main():
             # 设置新数据库配置
             config_manager.save_db_path(args.db)
             console.print(Panel(f"SQLite数据库路径已保存: {args.db}", border_style="green"))
+        return
+
+    # 夸克网盘配置
+    quark_touched = False
+    if args.quark_cookie is not None:
+        if args.quark_cookie == '__clear__' or not args.quark_cookie.strip():
+            config_manager.clear_quark_cookie()
+            console.print(Panel("夸克 Cookie 已清理", border_style="green"))
+        else:
+            config_manager.save_quark_cookie(args.quark_cookie)
+            console.print(Panel("夸克 Cookie 已保存", border_style="green"))
+        quark_touched = True
+    if args.quark_dir:
+        config_manager.save_quark_dir(args.quark_dir)
+        console.print(Panel(f"夸克监听目录已保存: {args.quark_dir}", border_style="green"))
+        quark_touched = True
+    if args.interval:
+        config_manager.save_watch_interval(args.interval)
+        quark_touched = True
+    if args.platforms:
+        config_manager.save_platforms([n.strip() for n in args.platforms.split(',') if n.strip()])
+        quark_touched = True
+
+    if args.watch or args.scan_once:
+        run_watch_mode(args, config_manager)
+        return
+    if quark_touched and not args.url:
         return
 
     # Web服务模式（单独使用，不执行弹幕获取）

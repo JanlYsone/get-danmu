@@ -8,3 +8,4 @@ ujson
 lxml
 prompt-toolkit
 aiohttp
+xmltodict

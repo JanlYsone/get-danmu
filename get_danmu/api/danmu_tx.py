@@ -11,10 +11,12 @@ class TencentFetcher():
     MAX_DURATION_MS = 7200000
     RETRY_COUNT = 3
 
-    def __init__(self, url,proxy):
+    def __init__(self, url,proxy,vid=None,duration_sec=None):
         super().__init__()
         self.url = url
         self.proxy=proxy
+        self.vid_hint = vid
+        self.duration_hint = duration_sec
         self.proxies = {
 "http": self.proxy,
 "https": self.proxy,
@@ -45,6 +47,14 @@ class TencentFetcher():
         idx = html.find('currentVideoInfo')
         if idx == -1:
             print("[WARN] 页面中未找到 currentVideoInfo")
+            # 新版播放页是前端渲染，改从 URL 与外部提示里拿 vid/时长
+            m_url = re.search(r'/([a-z0-9]{8,20})\.html', self.url) or re.search(r'vid=([a-z0-9]{8,20})', self.url)
+            if self.vid_hint:
+                info["vid"] = self.vid_hint
+            elif m_url:
+                info["vid"] = m_url.group(1)
+            if self.duration_hint:
+                info["duration"] = int(self.duration_hint) * 1000
             self._video_info = info
             return info
 
@@ -94,7 +104,7 @@ class TencentFetcher():
         self.vid = info.get("vid")
         duration = info.get("duration", self.MAX_DURATION_MS)
         if not self.vid:
-            raise "无法提取腾讯视频ID"
+            raise ValueError("无法提取腾讯视频ID")
             # return
 
         danmu = []

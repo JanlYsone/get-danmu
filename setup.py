@@ -35,7 +35,8 @@ setuptools.setup(
         "ujson",
         "lxml",
         "prompt-toolkit",
-        "aiohttp"
+        "aiohttp",
+        "xmltodict"
     ],
     entry_points={
         'console_scripts': ["get-danmu=get_danmu.__main__:main",

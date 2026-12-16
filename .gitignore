@@ -1,0 +1,15 @@
+# 凭据与本地状态（不要提交 Cookie / 配置）
+cookies/
+.get_danmu/
+data/
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+build/
+dist/
+.venv/
+venv/

@@ -1,0 +1,12 @@
+.git
+.idea
+.vscode
+__pycache__
+*.pyc
+*.pyo
+*.egg-info
+build
+dist
+data
+cookies
+.env
