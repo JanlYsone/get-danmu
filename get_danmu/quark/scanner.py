@@ -84,6 +84,8 @@ class QuarkScanner:
                     break
                 items.extend(more)
 
+        self.client.register_children(fid, items)
+
         alive = set()
         sub_dirs = []
         for item in items:

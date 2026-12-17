@@ -111,6 +111,7 @@ class ParsedName:
     part: Optional[str] = None
     date: Optional[str] = None
     year: Optional[int] = None
+    subtitle: str = ""
     tags: List[str] = field(default_factory=list)
     queries: List[str] = field(default_factory=list)
 
@@ -152,6 +153,7 @@ def _extract(text):
         "part": None,
         "date": None,
         "year": None,
+        "subtitle": "",
         "tags": [],
     }
     if not text:
@@ -212,6 +214,16 @@ def _extract(text):
         r"第[一二三四五六七八九十百\d]{1,3}(季|部)$", "", result["title"]
     ).strip()
 
+    # 去掉日期、季/集期标记后剩下的描述性文字，用于区分同期不同栏目（衍生/游戏/喜脑王等）
+    tail = working[cut:]
+    tail = _DATE_PATTERN.sub(" ", tail)
+    tail = _SHORT_DATE_PATTERN.sub(" ", tail)
+    for pattern, _kind in _SEASON_PATTERNS:
+        tail = pattern.sub(" ", tail)
+    for pattern, _kind in _EPISODE_PATTERNS:
+        tail = pattern.sub(" ", tail)
+    result["subtitle"] = _clean_title(_split_tokens(tail))
+
     result["tags"] = [tag for tag in EXTRA_TAGS if tag in working and tag not in PART_WORDS]
     if result["part"]:
         result["tags"].append(result["part"])
@@ -253,6 +265,7 @@ def parse_media_name(filename, folder_name=""):
         part=part,
         date=date,
         year=year,
+        subtitle=file_info["subtitle"],
         tags=file_info["tags"],
     )
 

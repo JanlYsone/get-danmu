@@ -1,6 +1,7 @@
 """腾讯视频：搜索 + 分集定位"""
 
 import json
+import re
 
 from get_danmu.platforms.base import BasePlatform, Episode, Media, PlatformError, UA_PC
 
@@ -96,67 +97,109 @@ class TencentPlatform(BasePlatform):
             ))
         return results
 
+    def _request_page(self, cid, page_context, page_num=0):
+        payload = {
+            "has_cache": 1,
+            "page_params": {
+                "req_from": "web_vsite",
+                "page_id": "vsite_episode_list",
+                "page_type": "detail_operation",
+                "id_type": "1",
+                "page_size": "",
+                "cid": cid,
+                "vid": "",
+                "lid": "",
+                "page_num": str(page_num) if page_num else "",
+                "page_context": page_context,
+                "detail_page_type": "1",
+            },
+        }
+        return self._post_json(
+            EPISODE_URL, json.dumps(payload, ensure_ascii=False),
+            self._headers("https://v.qq.com/x/cover/%s.html" % cid),
+        )
+
+    @staticmethod
+    def _chapter_tabs(data):
+        """解析正片列表里的栏目标签（纯享/陪看/游戏/喜脑王等），返回 [(page_context, 名称)]"""
+        tabs = []
+        default_chapter = "正片"
+        for module_list in ((data.get("data") or {}).get("module_list_datas") or []):
+            for module in module_list.get("module_datas") or []:
+                items = (module.get("item_data_lists") or {}).get("item_datas") or []
+                for item in items:
+                    params = item.get("item_params") or {}
+                    context = params.get("page_context") or ""
+                    match = re.search(r"chapter_name=([^&]+)", context)
+                    if not match:
+                        continue
+                    name = match.group(1)
+                    if params.get("selected") == "1":
+                        default_chapter = name
+                    if all(existing[0] != context for existing in tabs):
+                        tabs.append((context, name))
+        return default_chapter, tabs
+
     def episodes(self, media):
         cid = media.media_id
         results = []
         seen = set()
-        page_num = 0
-        while page_num < 10:
-            payload = {
-                "has_cache": 1,
-                "page_params": {
-                    "req_from": "web_vsite",
-                    "page_id": "vsite_episode_list",
-                    "page_type": "detail_operation",
-                    "id_type": "1",
-                    "page_size": "",
-                    "cid": cid,
-                    "vid": "",
-                    "lid": "",
-                    "page_num": str(page_num) if page_num else "",
-                    "page_context": "cid=%s&detail_page_type=1&req_from=web_vsite&"
-                                    "req_from_second_type=&req_type=0" % cid,
-                    "detail_page_type": "1",
-                },
-            }
-            data = self._post_json(
-                EPISODE_URL, json.dumps(payload, ensure_ascii=False),
-                self._headers("https://v.qq.com/x/cover/%s.html" % cid),
-            )
-            if data.get("ret") != 0:
-                break
+        base_context = (
+            "cid=%s&detail_page_type=1&req_from=web_vsite&"
+            "req_from_second_type=&req_type=0" % cid
+        )
+        first = self._request_page(cid, base_context)
+        if first.get("ret") != 0:
+            return results
 
-            has_next = False
-            added = 0
-            for module_list in ((data.get("data") or {}).get("module_list_datas") or []):
-                for module in module_list.get("module_datas") or []:
-                    params = module.get("module_params") or {}
-                    if params.get("has_next") in (True, "true"):
-                        has_next = True
-                    item_lists = (module.get("item_data_lists") or {}).get("item_datas") or []
-                    for item in item_lists:
-                        params_item = item.get("item_params") or {}
-                        vid = params_item.get("vid")
-                        if not vid or vid in seen:
-                            continue
-                        if params_item.get("is_trailer") == "1":
-                            continue
-                        seen.add(vid)
-                        added += 1
-                        title = params_item.get("union_title") or params_item.get("title") or ""
-                        index = params_item.get("episode_on_chapter")
-                        try:
-                            index = int(index) if index not in (None, "") else None
-                        except (TypeError, ValueError):
-                            index = None
-                        results.append(Episode(
-                            index=index,
-                            title=title,
-                            url="https://v.qq.com/x/cover/%s/%s.html" % (cid, vid),
-                            extra={"vid": vid, "publish_date": params_item.get("publish_date"),
-                                   "duration": params_item.get("duration")},
-                        ))
-            if not has_next or added == 0:
-                break
-            page_num += 1
+        default_chapter, tabs = self._chapter_tabs(first)
+        contexts = [(base_context, default_chapter)]
+        for context, name in tabs:
+            if name != default_chapter:
+                contexts.append((context, name))
+
+        for context, chapter in contexts:
+            page_num = 0
+            while page_num < 10:
+                if page_num == 0 and context == base_context:
+                    data = first
+                else:
+                    data = self._request_page(cid, context, page_num)
+                if data.get("ret") != 0:
+                    break
+
+                has_next = False
+                added = 0
+                for module_list in ((data.get("data") or {}).get("module_list_datas") or []):
+                    for module in module_list.get("module_datas") or []:
+                        params = module.get("module_params") or {}
+                        if params.get("has_next") in (True, "true"):
+                            has_next = True
+                        item_lists = (module.get("item_data_lists") or {}).get("item_datas") or []
+                        for item in item_lists:
+                            params_item = item.get("item_params") or {}
+                            vid = params_item.get("vid")
+                            if not vid or vid in seen:
+                                continue
+                            if params_item.get("is_trailer") == "1":
+                                continue
+                            seen.add(vid)
+                            added += 1
+                            title = params_item.get("union_title") or params_item.get("title") or ""
+                            index = params_item.get("episode_on_chapter")
+                            try:
+                                index = int(index) if index not in (None, "") else None
+                            except (TypeError, ValueError):
+                                index = None
+                            results.append(Episode(
+                                index=index,
+                                title=title,
+                                url="https://v.qq.com/x/cover/%s/%s.html" % (cid, vid),
+                                extra={"vid": vid, "publish_date": params_item.get("publish_date"),
+                                       "duration": params_item.get("duration"),
+                                       "chapter": chapter},
+                            ))
+                if not has_next or added == 0:
+                    break
+                page_num += 1
         return results

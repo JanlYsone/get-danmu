@@ -17,6 +17,20 @@ SHOWLIST_URL = (
 UA_ANDROID = "Dalvik/2.1.0 (Linux; U; Android 16; 23127PN0CC Build/AP1A.240505.003)"
 
 
+def _duration_seconds(value):
+    if not value:
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    try:
+        seconds = 0
+        for part in str(value).strip().split(":"):
+            seconds = seconds * 60 + int(part)
+        return seconds
+    except ValueError:
+        return 0
+
+
 class MgtvPlatform(BasePlatform):
     name = "mgtv"
     display = "芒果TV"
@@ -106,7 +120,11 @@ class MgtvPlatform(BasePlatform):
                     index=None,
                     title=title or (item.get("t3") or ""),
                     url="https://www.mgtv.com/b/%s/%s.html" % (media.media_id, video_id),
-                    extra={"video_id": video_id, "publish_date": item.get("time")},
+                    extra={
+                        "video_id": video_id,
+                        "publish_date": item.get("t2") or "",
+                        "duration": _duration_seconds(item.get("time")),
+                    },
                 ))
 
             if month == "":

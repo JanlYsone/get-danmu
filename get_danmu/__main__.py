@@ -202,11 +202,29 @@ def run_watch_mode(args, config_manager):
     ))
 
     if args.watch:
+        web_port = (os.environ.get("WEB_PORT") or "9000").strip()
+        if web_port and web_port != "0":
+            try:
+                from .web import WatchWebServer
+                web_port_number = int(web_port)
+                web_server = WatchWebServer(
+                    pipeline=pipeline, store=store, root_path=quark_dir,
+                    host=(os.environ.get("WEB_HOST") or "0.0.0.0").strip() or "0.0.0.0",
+                    port=web_port_number,
+                )
+                web_server.start()
+                console.print(Panel(
+                    "网页入口: http://<服务器IP>:%d\n电脑和手机浏览器打开同一地址，随时可手动拉取单个文件的弹幕" % web_port_number,
+                    title="弹幕管理面板", border_style="cyan",
+                ))
+            except Exception as exc:
+                logging.getLogger("get_danmu").warning("Web 管理入口启动失败: %s", exc)
+                console.print(Panel("Web 管理入口启动失败: %s" % exc, border_style="yellow"))
         watch_forever(pipeline, interval=args.interval or config_manager.get_watch_interval())
     else:
         stats = pipeline.run_once()
         console.print(Panel(
-            "新增 %(new)d，成功 %(done)d，跳过 %(skipped)d，失败 %(failed)d" % stats,
+            "新增 %(new)d，成功 %(done)d，跳过 %(skipped)d，失败 %(failed)d，刷新 %(refreshed)d" % stats,
             title="单次扫描完成", border_style="green",
         ))
 

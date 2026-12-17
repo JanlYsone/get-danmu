@@ -109,15 +109,22 @@ class QuarkClient:
         total = (data.get("metadata") or {}).get("_total", 0)
         return payload.get("list") or [], total
 
+    def register_children(self, pdir_fid, items):
+        """把已在范围内的目录条目登记进 scope，供后续写操作校验"""
+        if pdir_fid not in self._scope_fids:
+            return
+        for item in items:
+            fid = item.get("fid")
+            if fid:
+                self._scope_fids.add(fid)
+
     def iter_dir(self, pdir_fid="0", page_size=100):
         """分页遍历目录全部内容；watching 子树内的条目会登记进 scope 集合"""
-        in_scope = pdir_fid in self._scope_fids
         page = 1
         while True:
             items, total = self.list_dir(pdir_fid, page=page, size=page_size)
+            self.register_children(pdir_fid, items)
             for item in items:
-                if in_scope and item.get("fid"):
-                    self._scope_fids.add(item["fid"])
                 yield item
             if page * page_size >= total or not items:
                 return

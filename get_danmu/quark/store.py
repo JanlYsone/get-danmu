@@ -21,7 +21,15 @@ CREATE TABLE IF NOT EXISTS files (
     xml_fid      TEXT,
     message      TEXT,
     first_seen   INTEGER,
-    processed_at INTEGER
+    processed_at INTEGER,
+    xml_size     INTEGER NOT NULL DEFAULT 0,
+    danmu_count  INTEGER NOT NULL DEFAULT 0,
+    duration     INTEGER NOT NULL DEFAULT 0,
+    refresh_base_at  INTEGER,
+    refresh_attempts INTEGER NOT NULL DEFAULT 0,
+    refresh_stable   INTEGER NOT NULL DEFAULT 0,
+    next_refresh_at  INTEGER,
+    last_refresh_at  INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_files_pdir ON files(pdir_fid);
 CREATE INDEX IF NOT EXISTS idx_files_state ON files(state);
@@ -35,6 +43,17 @@ CREATE TABLE IF NOT EXISTS dirs (
 );
 """
 
+MIGRATION_COLUMNS = {
+    "xml_size": "INTEGER NOT NULL DEFAULT 0",
+    "danmu_count": "INTEGER NOT NULL DEFAULT 0",
+    "duration": "INTEGER NOT NULL DEFAULT 0",
+    "refresh_base_at": "INTEGER",
+    "refresh_attempts": "INTEGER NOT NULL DEFAULT 0",
+    "refresh_stable": "INTEGER NOT NULL DEFAULT 0",
+    "next_refresh_at": "INTEGER",
+    "last_refresh_at": "INTEGER",
+}
+
 
 class ScanStore:
     """文件扫描状态表，fid 作为唯一键保证幂等"""
@@ -46,6 +65,10 @@ class ScanStore:
             os.makedirs(parent, exist_ok=True)
         with closing(self._conn()) as conn:
             conn.executescript(SCHEMA)
+            existing = {row["name"] for row in conn.execute("PRAGMA table_info(files)")}
+            for column, definition in MIGRATION_COLUMNS.items():
+                if column not in existing:
+                    conn.execute(f"ALTER TABLE files ADD COLUMN {column} {definition}")
             conn.commit()
 
     def _conn(self):
@@ -76,7 +99,7 @@ class ScanStore:
             if changed:
                 conn.execute(
                     "UPDATE files SET name = ?, parent_name = ?, size = ?, updated_at = ?, state = 'new', "
-                    "attempts = 0, message = NULL WHERE fid = ?",
+                    "attempts = 0, message = NULL, next_refresh_at = NULL WHERE fid = ?",
                     (name, parent_name, size, updated_at, fid),
                 )
                 conn.commit()
@@ -93,10 +116,25 @@ class ScanStore:
             conn.execute(f"UPDATE files SET {', '.join(columns)} WHERE fid = ?", values)
             conn.commit()
 
-    def mark_done(self, fid, keyword=None, platform=None, episode_url=None, xml_name=None, xml_fid=None):
+    def update_fields(self, fid, **fields):
+        if not fields:
+            return
+        columns = [f"{key} = ?" for key in fields]
+        values = list(fields.values()) + [fid]
+        with closing(self._conn()) as conn:
+            conn.execute(f"UPDATE files SET {', '.join(columns)} WHERE fid = ?", values)
+            conn.commit()
+
+    def mark_done(self, fid, keyword=None, platform=None, episode_url=None, xml_name=None,
+                  xml_fid=None, xml_size=0, danmu_count=0, duration=0, next_refresh_at=None):
+        now = int(time.time())
         self.set_state(
             fid, "done", keyword=keyword, platform=platform, episode_url=episode_url,
-            xml_name=xml_name, xml_fid=xml_fid, message=None, processed_at=int(time.time()),
+            xml_name=xml_name, xml_fid=xml_fid, xml_size=int(xml_size or 0),
+            danmu_count=int(danmu_count or 0), duration=int(duration or 0),
+            refresh_base_at=now, refresh_attempts=0, refresh_stable=0,
+            next_refresh_at=next_refresh_at, last_refresh_at=now,
+            message=None, processed_at=now,
         )
 
     def mark_failed(self, fid, message, max_attempts=3):
@@ -125,12 +163,57 @@ class ScanStore:
             conn.execute("DELETE FROM files WHERE pdir_fid = ? AND state = 'removed'", (pdir_fid,))
             conn.commit()
 
+    def list_files(self, limit=500):
+        """列出监听目录下的文件（按网盘更新时间倒序），供 Web 面板展示"""
+        with closing(self._conn()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM files WHERE state != 'removed' "
+                "ORDER BY COALESCE(updated_at, 0) DESC, name ASC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def pending(self, limit=100):
         with closing(self._conn()) as conn:
             rows = conn.execute(
                 "SELECT * FROM files WHERE state = 'new' ORDER BY first_seen ASC LIMIT ?", (limit,)
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def due_refreshes(self, now=None, limit=10):
+        """到期需要重抓弹幕的已完成记录"""
+        now = int(now if now is not None else time.time())
+        with closing(self._conn()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM files WHERE state = 'done' AND next_refresh_at IS NOT NULL "
+                "AND next_refresh_at <= ? ORDER BY next_refresh_at ASC LIMIT ?", (now, limit)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def backfill_refresh(self, delays):
+        """给旧版本已完成但缺少刷新计划的记录补档到下一个尚未到期的刷新点"""
+        now = int(time.time())
+        delays = tuple(delays or ())
+        with closing(self._conn()) as conn:
+            rows = conn.execute(
+                "SELECT fid, processed_at, first_seen FROM files "
+                "WHERE state = 'done' AND refresh_base_at IS NULL"
+            ).fetchall()
+            for row in rows:
+                base = int(row["processed_at"] or row["first_seen"] or now)
+                attempts = len(delays)
+                next_at = None
+                for index, delay in enumerate(delays):
+                    if base + delay > now:
+                        attempts = index
+                        next_at = base + delay
+                        break
+                conn.execute(
+                    "UPDATE files SET refresh_base_at = ?, refresh_attempts = ?, refresh_stable = 0, "
+                    "next_refresh_at = ? WHERE fid = ?",
+                    (base, attempts, next_at, row["fid"]),
+                )
+            conn.commit()
+            return len(rows)
 
     # ---------------- 目录状态 ----------------
     def dir_state(self, path):

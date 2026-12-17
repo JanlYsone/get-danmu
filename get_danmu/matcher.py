@@ -28,7 +28,7 @@ def _norm(text):
     if not text:
         return ""
     text = str(text).lower()
-    text = re.sub(r"[\s\-_.·:：,，、!！?？'\"()（）\[\]【】]", "", text)
+    text = re.sub(r"[\s\-_.·:：,，、!！?？'\"“”‘’()（）\[\]【】~～]", "", text)
     return text
 
 
@@ -117,6 +117,22 @@ def _date_variants(date):
     return ["%d月%d日" % (int(month), int(day)), "-".join([month, day])]
 
 
+def _episode_part(title):
+    """提取标题里紧跟在“第N期/集”后的上/中/下标记"""
+    if not title:
+        return ""
+    match = re.search(
+        r"第[一二三四五六七八九十百\d]{1,4}\s*[期集话回课弹]\s*[（(\-—：:\s]*([上中下])",
+        title,
+    )
+    if match:
+        return match.group(1)
+    for part in ("上", "中", "下"):
+        if ("(%s)" % part) in title or ("（%s）" % part) in title:
+            return part
+    return ""
+
+
 def score_episode(parsed, episode):
     """给单集打分，命中集数/期数/日期得高分"""
     title = episode.title or ""
@@ -148,10 +164,6 @@ def score_episode(parsed, episode):
                 score = 0.9
                 notes.append("结尾集号命中")
 
-        if score > 0 and parsed.part and parsed.part in title:
-            score = min(1.2, score + 0.3)
-            notes.append("上下半场命中")
-
     if parsed.date:
         stage = str(episode.extra.get("stage") or "")
         for variant in _date_variants(parsed.date):
@@ -169,9 +181,45 @@ def score_episode(parsed, episode):
                 score = max(score, 0.95)
                 notes.append("发布时间命中")
 
+    # 上下半场必须在日期加分之后判断：同一天更新的“上/下”两期标题日期一致，
+    # 否则只靠日期都会被抬到同分，导致上期误配下期。
+    if parsed.part and score > 0:
+        ep_part = _episode_part(title)
+        if ep_part:
+            if ep_part == parsed.part:
+                score = min(1.4, score + 0.25)
+                notes.append("上下半场命中")
+            else:
+                score = max(0.0, score - 0.5)
+                notes.append("上下半场不符")
+        elif parsed.part in title:
+            score = min(1.4, score + 0.25)
+            notes.append("上下半场命中")
+
     if not parsed.episode and not parsed.date:
         score = 0.5
         notes.append("无集期信息取首集")
+
+    chapter = str(episode.extra.get("chapter") or "")
+    if chapter and chapter in (parsed.tags or []):
+        score = min(1.4, score + 0.2)
+        notes.append("栏目标签命中:%s" % chapter)
+
+    # 文件名里带具体描述（如“课间游戏：混战现场…”）时，必须与单集标题相符，
+    # 否则同集号的正片/衍生集会被错配。
+    subtitle = _norm(getattr(parsed, "subtitle", "") or "")
+    if len(subtitle) >= 4:
+        ep_norm = _norm(title)
+        matched = bool(ep_norm) and (
+            subtitle in ep_norm or ep_norm in subtitle
+            or SequenceMatcher(None, subtitle, ep_norm).ratio() >= 0.55
+        )
+        if matched:
+            score = min(1.4, score + 0.3)
+            notes.append("副标题命中")
+        else:
+            score = 0.0
+            notes.append("副标题不符")
 
     return score, " ".join(notes)
 

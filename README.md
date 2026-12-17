@@ -237,6 +237,8 @@ get-dm --update
 - 关键词由「文件夹名 + 文件名」拼成，例如 `喜人奇妙夜3 2026.12.12 第一期下 4K`
 - 生成的弹幕文件命名为 `<视频文件名>.xml`，与视频放同一目录，播放器即可自动匹配
 - 增量方案：以文件 `fid` 为唯一键做本地缓存，按 `updated_at` 倒序拉首页并**命中缓存即提前结束**，稳态每轮只有 1 个请求；目录总数变化时才做全量 diff，因此也能感知网盘侧的删除
+- 延迟补抓：首轮抓取后按 T+1/2/4/6/8/10/12/24 小时自动重抓（沿用已保存的剧集地址，不重新搜索），弹幕数量明显变多（至少 +10% 或 +20 条）才覆盖上传原 xml；连续两次无增长或档位用尽即停止
+- Web 管理入口：`--watch` 模式下同时启动自适应网页（电脑/手机均可打开），查看每个视频的弹幕数量、匹配平台、刷新计划与失败原因，并可随时对任意单个文件手动拉取弹幕或触发一次网盘扫描；默认端口 `9000`，环境变量 `WEB_PORT` 可改端口，设为 `0` 关闭
 
 #### 配置与运行
 
@@ -271,7 +273,7 @@ get-dm --watch --interval 300
 docker compose up -d --build
 ```
 
-`docker-compose.yml` 支持用环境变量覆盖配置：`QUARK_COOKIE`、`QUARK_DIR`、`WATCH_INTERVAL`、`PLATFORMS`；配置与扫描状态库持久化在 `./data`，平台 Cookie 可放到 `./cookies/` 后通过 `--cookie /app/cookies/youku.txt` 指定。
+`docker-compose.yml` 支持用环境变量覆盖配置：`QUARK_COOKIE`、`QUARK_DIR`、`WATCH_INTERVAL`、`PLATFORMS`、`WEB_PORT`；配置与扫描状态库持久化在 `./data`，平台 Cookie 可放到 `./cookies/` 后通过 `--cookie /app/cookies/youku.txt` 指定。Web 管理面板默认映射到宿主机 `9000` 端口（`http://<服务器IP>:9000`）。
 
 > 说明：四家平台的搜索接口均为网页端公开接口，平台改版可能导致失效；优酷的分集列表走 `openapi.youku.com`（无需签名），但**抓取弹幕必须提供优酷 Cookie**（含 `_m_h5_tk`），未提供时会自动跳过优酷。
 

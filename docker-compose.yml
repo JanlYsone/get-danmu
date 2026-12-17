@@ -16,7 +16,11 @@ services:
       PLATFORMS: "${PLATFORMS:-tencent,iqiyi,youku,mgtv}"
       # 可选：平台 Cookie 文件放在宿主机 /app/cookies/youku.txt 时挂载进来
       HTTPS_PROXY: "${HTTPS_PROXY:-}"
+      # Web 管理面板端口，用于查看状态和手动拉取弹幕；设为 0 关闭
+      WEB_PORT: "${WEB_PORT:-9000}"
+    ports:
+      - "9000:9000"
     volumes:
       - ./data:/root/.get_danmu
       - ./cookies:/app/cookies:ro
-    command: ["--watch"]
+    command: ["--watch", "--cookie", "/app/cookies/youku.txt"]
